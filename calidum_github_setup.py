@@ -42,6 +42,9 @@ Usage
   #    --snapshot appends today's burndown point to a CSV: run it after every daily scrum (A107)
   python calidum_github_setup.py report --owner YOUR_LOGIN --snapshot burndown.csv
 
+  # 5) example progress so the Insights charts show data (Sprints 1-2 done, Sprint 3 half way); --undo reverts it
+  python calidum_github_setup.py demo --owner YOUR_LOGIN --repo climate-risk-gh-projects [--undo]
+
 Run "python calidum_github_setup.py setup --help" for every option.
 """
 from __future__ import annotations
@@ -1838,7 +1841,7 @@ query RepoIssues($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 100, after: $after, labels: ["calidum"], states: [OPEN, CLOSED]) {
       pageInfo { hasNextPage endCursor }
-      nodes { id number title url body parent { id } assignees(first: 10) { totalCount nodes { id login } } }
+      nodes { id number title url body state parent { id } assignees(first: 10) { totalCount nodes { id login } } }
     }
   }
 }"""
@@ -1931,6 +1934,15 @@ M_ADD_ASSIGNEES = """
 mutation AddAssignees($assignableId: ID!, $assigneeIds: [ID!]!) {
   addAssigneesToAssignable(input: {assignableId: $assignableId, assigneeIds: $assigneeIds}) { clientMutationId }
 }"""
+
+M_CLOSE_ISSUE = """
+mutation CloseIssue($id: ID!) { closeIssue(input: {issueId: $id, stateReason: COMPLETED}) { issue { id } } }"""
+
+M_REOPEN_ISSUE = """
+mutation ReopenIssue($id: ID!) { reopenIssue(input: {issueId: $id}) { issue { id } } }"""
+
+M_DELETE_ISSUE = """
+mutation DeleteIssue($id: ID!) { deleteIssue(input: {issueId: $id}) { clientMutationId } }"""
 
 M_ADD_ITEM = """
 mutation AddItem($projectId: ID!, $contentId: ID!) {
@@ -2222,6 +2234,10 @@ _Source: Calidum Agile Execution Plan 2026-V1 (Activity 9)._"""
 
 def epic_stories(epic):
     return [p for p in PBIS if p["epic"] == epic["id"]]
+
+
+def initial_story_status(p):
+    return "Ready" if p["sprint"] == 1 else "Backlog"
 
 
 def epic_trace(epic):
@@ -2732,7 +2748,7 @@ def cmd_setup(args):
     epic_by_id = {e["id"]: e for e in EPICS}
     for p in PBIS:
         e = epic_by_id[p["epic"]]
-        values = {"Status": "Ready" if p["sprint"] == 1 else "Backlog", "Item Type": "User Story",
+        values = {"Status": initial_story_status(p), "Item Type": "User Story",
                   "Epic": f"{e['id']} {e['name']}", "Priority": p["priority"], "Story Points": p["sp"],
                   "Sprint": sprint_ids[p["sprint"]], "Traceability ID": f"{p['fr']} → {e['id']} → {p['pb']} → {p['us']} → Sprint {p['sprint']}",
                   "Business Value": p["value"], "Dependencies": p["deps"]}
@@ -2880,7 +2896,101 @@ def cmd_report(args):
 
 
 # =====================================================================================
-# 9. CLI
+# 9. DEMO: example progress (Sprints 1-2 done, Sprint 3 half way) so the Insights charts show data
+# =====================================================================================
+DEMO_SPRINT3 = ["Done", "Done", "Done", "In Progress", "In Progress", "Code Review", "Testing", "Ready", "Ready"]
+DEMO_RISKS = ["In mitigation", "In mitigation", "Escalated", "Occurred"]  # highest exposure first; the lowest is Closed
+DEMO_DEFECTS = [("D-01", 1, "US-01", "Done"), ("D-02", 2, "US-15", "Done"),  # (key, sprint, story tested, Status)
+                ("D-03", 2, "US-16", "In Progress"), ("D-04", 3, "US-19", "In Progress")]
+
+
+def demo_plan():
+    """Demo Status of the stories of Sprints 1-3 and their epics, and demo Risk Status of five risks."""
+    stories = {}
+    for s in (1, 2, 3):
+        sp = [p for p in PBIS if p["sprint"] == s]
+        states = {1: ["Done"] * len(sp), 2: ["Done"] * (len(sp) - 1) + ["Testing"], 3: DEMO_SPRINT3}[s]
+        stories.update({p["us"]: st for p, st in zip(sp, states)})
+    epics = {}
+    for e in EPICS:
+        st = [stories.get(p["us"]) for p in epic_stories(e)]
+        if all(x == "Done" for x in st):
+            epics[e["id"]] = "Done"
+        elif any(x not in (None, "Ready") for x in st):
+            epics[e["id"]] = "In Progress"
+    ranked = sorted(RISKS, key=lambda r: -r["exposure"])
+    risks = dict(zip((r["id"] for r in ranked), DEMO_RISKS))
+    risks[ranked[-1]["id"]] = "Closed"
+    return stories, epics, risks
+
+
+def cmd_demo(args):
+    stories, epics, risks = demo_plan()
+    by_us = {p["us"]: p for p in PBIS}
+    log(f"== {PROJECT_TITLE}: " + ("UNDO demo progress" if args.undo else "demo progress") + " ==")
+    if args.undo:
+        log("  These demo states go back to Ready / Backlog / Open, and the demo defects are deleted:")
+    for s in (1, 2, 3):
+        sp = [p for p in PBIS if p["sprint"] == s]
+        done = [p for p in sp if stories[p["us"]] == "Done"]
+        log(f"  Sprint {s}: {len(done)}/{len(sp)} stories Done, {sum(p['sp'] for p in done)}/{sum(p['sp'] for p in sp)} SP, "
+            f"{sum(1 for d in DEMO_DEFECTS if d[1] == s)} defects")
+    log("  Epics: " + ", ".join(f"{k} {v}" for k, v in epics.items()))
+    log("  Risks: " + ", ".join(f"{k} {v}" for k, v in risks.items()))
+    if args.dry_run:
+        log("\nDry run: nothing was sent to GitHub.")
+        return
+
+    gh = GitHub(get_token(), delay=args.delay)
+    owner = resolve_owner(gh, args.owner)
+    proj = [p for p in owner["projects"] if p["title"] == PROJECT_TITLE and not p["closed"]]
+    if not proj:
+        sys.exit("Project not found. Run the setup command first.")
+    repo = ensure_repo(gh, owner, args.repo, False, True)
+    fields, _, sprint_ids = ensure_fields(gh, proj[0], next_monday())
+    ctx = {"project": proj[0], "repo": repo, "fields": fields, "labels": ensure_labels(gh, owner, repo),
+           "users": {}, "issues": existing_issues(gh, owner, repo), "sync": False}
+
+    def apply(key, values, close):
+        issue = ctx["issues"].get(key)
+        if not issue:
+            log(f"  {key}: not in the repository - skipped")
+            return
+        if not close and issue.get("state") == "CLOSED":
+            gh.gql(M_REOPEN_ISSUE, {"id": issue["id"]}, write=True)
+        set_item_fields(gh, ctx, issue["id"], values)
+        if close and issue.get("state") != "CLOSED":
+            gh.gql(M_CLOSE_ISSUE, {"id": issue["id"]}, write=True)
+        log(f"  {key}: " + ", ".join(f"{k} {v}" for k, v in values.items() if k != "Sprint") + (" (closed)" if close else ""))
+
+    log("\n-- Stories, epics and risks")
+    for us, st in stories.items():
+        apply(us, {"Status": initial_story_status(by_us[us]) if args.undo else st}, not args.undo and st == "Done")
+    for eid, st in epics.items():
+        apply(eid, {"Status": "Backlog" if args.undo else st}, False)
+    for rid, st in risks.items():
+        apply(rid, {"Risk Status": "Open" if args.undo else st}, False)
+
+    log("\n-- Defects")
+    for key, sprint, story, st in DEMO_DEFECTS:
+        if args.undo:
+            if key in ctx["issues"]:
+                gh.gql(M_DELETE_ISSUE, {"id": ctx["issues"][key]["id"]}, write=True)
+                log(f"  {key}: deleted")
+            continue
+        body = (f"_Example data created by `calidum_github_setup.py demo`; `demo --undo` deletes it._\n\n"
+                f"Found while testing {story} in Sprint {sprint}.")
+        ensure_issue(gh, ctx, key, f"[{key}] (demo) Example defect found while testing {story}", body,
+                     ["calidum", "defect"], None, (ctx["issues"].get(story) or {}).get("id"))
+        apply(key, {"Item Type": "Defect", "Status": st, "Sprint": sprint_ids[sprint]}, st == "Done")
+
+    log(f"\nDone. Write requests: {gh.writes}. Check it with: python calidum_github_setup.py report --owner {args.owner}")
+    if not args.undo:
+        log("Run 'demo --undo' with the same options before the team starts real work (README, section 'Demo data').")
+
+
+# =====================================================================================
+# 10. CLI
 # =====================================================================================
 def get_token():
     tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -2931,9 +3041,15 @@ def main(argv=None):
     r.add_argument("--out", help="also save the report as Markdown")
     r.add_argument("--snapshot", help="append today's burndown point of the current sprint to this CSV (run it daily, A107)")
     r.add_argument("--sprint", type=int, choices=range(1, 6), help="sprint for the burndown if none is running today")
+    d = sub.add_parser("demo", help="example progress on the board (Sprints 1-2 done, Sprint 3 half way); --undo reverts it")
+    d.add_argument("--owner", required=True)
+    d.add_argument("--repo", required=True)
+    d.add_argument("--undo", action="store_true", help="reopen the stories, reset Status / Risk Status and delete the demo defects")
+    d.add_argument("--delay", type=float, default=1.0, help="seconds to wait after each write (default 1.0)")
+    d.add_argument("--dry-run", action="store_true", help="print the demo state only; nothing is sent to GitHub")
     args = ap.parse_args(argv)
     try:
-        cmd_setup(args) if args.cmd == "setup" else cmd_report(args)
+        {"setup": cmd_setup, "report": cmd_report, "demo": cmd_demo}[args.cmd](args)
     except ApiError as e:
         sys.exit(f"\nGitHub API error: {e}\nNothing already created is lost: fix the cause and run the same command again.")
     except KeyboardInterrupt:

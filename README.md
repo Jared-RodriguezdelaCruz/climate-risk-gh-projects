@@ -124,6 +124,38 @@ Each run adds one row (date, sprint, planned, remaining, done, ideal). Chart the
 
 Defects count when their Item Type is **Defect** or they carry the `defect` label. A defect from the Defect form is counted in the sprint chosen in the form until the Scrum Master sets its Sprint field.
 
+## Demo data (example only)
+
+To show the Insights charts before real work starts, `demo` makes the board look as if the team had finished Sprints 1 and 2 and were half way through Sprint 3:
+
+```bash
+python calidum_github_setup.py demo --owner YOUR_LOGIN --repo climate-risk-gh-projects --dry-run   # print the demo state only
+python calidum_github_setup.py demo --owner YOUR_LOGIN --repo climate-risk-gh-projects             # apply it (~130 writes, 2-3 min)
+python calidum_github_setup.py demo --owner YOUR_LOGIN --repo climate-risk-gh-projects --undo      # revert it
+```
+
+| Item | Demo state |
+|---|---|
+| Sprint 1 | 14 of 14 stories Done and closed (25 SP) |
+| Sprint 2 | 7 of 8 Done and closed; US-38 in Testing |
+| Sprint 3 | 3 of 9 Done and closed; the rest in In Progress, Code Review, Testing or Ready |
+| Epics | Done when all their stories are Done, otherwise In Progress (they are not closed) |
+| Defects | `[D-01]`–`[D-04] (demo)`: one in Sprint 1, two in Sprint 2 and one in Sprint 3, each a sub-issue of the story where it was found. Two are closed |
+| Risks | R-01 and R-13 In mitigation, R-03 Escalated, R-15 Occurred, R-18 Closed |
+
+`--undo` reopens the stories, sets Status back to Ready (Sprint 1) or Backlog, sets those five risks back to Open and deletes the demo defects, which needs admin rights on the repository.
+
+Before you run it:
+- `--undo` also resets any **real** progress on those items. Undo the demo before the team starts moving cards.
+- Closing assigned issues sends a notification to each assignee.
+- Do not save the demo report over `reports/metrics.md`. Use another file, for example `report --out reports/metrics_demo.md`.
+- If the *Item reopened* workflow is on, it may change the Status after `--undo`. Check with `report` and run `--undo` again if needed.
+
+What the Insights charts show:
+- Velocity, Completion Rate, Defects per Sprint, Epic Progress, Backlog Summary, Workload and Open Risks use current field values, so they update straight away.
+- The historical **Sprint Burndown** cannot be backdated. GitHub records the real time of each change, so it shows a single drop today, not a curve.
+- `sprint:@current` points at the sprint running on the real calendar, so it may not be Sprint 3. During the demo, set the Burndown chart and the Sprint Board view filter to `sprint:"Sprint 3 - Risk Scoring & Alerts"`, and put `@current` back afterwards.
+
 ## 7. Built-in workflows (manual, 2 minutes)
 
 The API cannot set these. Go to *Project → ⋯ → Workflows* and set them so the board follows the Definition of Done:
