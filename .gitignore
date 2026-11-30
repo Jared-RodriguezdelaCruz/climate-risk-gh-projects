@@ -1,0 +1,17 @@
+# Old local copies
+*_old.*
+
+# Activity documents are delivered separately, not versioned here
+*.pdf
+*.docx
+*.odt
+
+# Dry-run output (regenerate with: setup --dry-run)
+calidum_preview.md
+
+# Python
+__pycache__/
+*.pyc
+
+# Secrets
+.env
